@@ -728,3 +728,14 @@ async def baseline(
                      "city": t["city"], "theme": theme, "minutes": minutes})
 
     return {"enqueued": sum(1 for j in jobs if j["status"] == "queued"), "jobs": jobs}
+
+
+# ---------------------------------------------------------------------------
+# Agent access (2026-11-18, relay 242): per-person agent tokens may only use these
+# routes, and only while the agent works for its own person (server/agent_access.py).
+# ---------------------------------------------------------------------------
+from server.agent_access import install as _install_agent_access  # noqa: E402
+
+AGENT_ROUTES = [("GET", r"/api/stories"), ("GET", r"/api/story/[^/]+"), ("GET", r"/api/story/[^/]+/(chapter|segment)/[^/]+/audio"),
+                ("GET", r"/api/stories/status/[^/]+"), ("GET", r"/api/city-stories")]
+_install_agent_access(app, AGENT_ROUTES)

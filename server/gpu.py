@@ -5,7 +5,7 @@ Kittelfjäll). NO paid API is ever used — that is a hard house rule.
 
 Adapted from the reference client in mikeos-photos-cloud
 (server/analysis/vision.py): `_ollama_endpoint()` parses
-`OLLAMA_GPU_URL=ollama://user:pass@host:port` into a base URL + HTTP-Basic
+`OLLAMA_GPU_URL=ollama://user:pass@host:port` (or https://gpu.osmike.com + OLLAMA_GPU_TOKEN) into a base URL + HTTP-Basic
 header, and `_ollama_chat()` makes one `/api/chat` call. The public proxy uses
 a self-signed cert, so TLS is not verified (it is Basic-auth protected).
 
@@ -30,6 +30,9 @@ OLLAMA_GPU_URL = os.environ.get("OLLAMA_GPU_URL", "")
 # Text model for story generation (house rule: qwen3:8b, ~2s / 100 words).
 OLLAMA_TEXT_MODEL = os.environ.get("OLLAMA_TEXT_MODEL", "qwen3:8b")
 
+# Bearer token for gpu.osmike.com (OLLAMA_GPU_URL=https://gpu.osmike.com). Server-side only.
+OLLAMA_GPU_TOKEN = os.environ.get("OLLAMA_GPU_TOKEN", "")
+
 
 def is_configured() -> bool:
     """True when a free-GPU backend is available."""
@@ -49,6 +52,10 @@ def _ollama_endpoint() -> tuple[str, Dict[str, str]]:
     if "@" in rest:
         creds, rest = rest.rsplit("@", 1)
         headers["Authorization"] = "Basic " + base64.b64encode(creds.encode()).decode()
+    # 2026-11-18: the free GPU is reached via https://gpu.osmike.com (Caddy on relay 242 -> reverse tunnel ->
+    # Kittelfjäll RTX 4070 Ollama), Bearer-token auth. The old direct ollama://…@<home IP>:11443 is gone.
+    if OLLAMA_GPU_TOKEN:
+        headers["Authorization"] = "Bearer " + OLLAMA_GPU_TOKEN
     return f"{scheme}://{rest.rstrip('/')}", headers
 
 
