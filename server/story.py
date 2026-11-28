@@ -218,7 +218,11 @@ async def _generate_chunk(
     # ~1.5 tokens/word plus headroom for JSON overhead.
     num_predict = min(8192, max(1024, int(total_budget * 2.0) + 512))
 
-    for attempt in range(2):
+    # The GPU (Ollama on Kittelfjäll behind gpu.osmike.com) answers 503 for a moment while it is busy or loading a
+    # model; two tries 100 ms apart turned a whole story into the fallback template (2026-11-28). Wait 5 s, then 20 s.
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(5 if attempt == 1 else 20)
         try:
             content = await gpu.ollama_chat(
                 [{"role": "user", "content": prompt}],
