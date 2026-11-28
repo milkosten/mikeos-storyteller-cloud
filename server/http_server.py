@@ -32,6 +32,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from server import citystory, gpu, story, tts, worker
@@ -130,7 +131,10 @@ async def _segments_with_audio(
         enriched["audio_url"] = (
             f"/api/story/{story_id}/segment/{order}/audio" if order is not None else None
         )
-        enriched["audio_ready"] = bool(a and a.get("status") == "ready")
+        if tts.engine_mode():
+            enriched["audio_ready"] = tts.cached(seg.get("text") or "", lang) is not None
+        else:
+            enriched["audio_ready"] = bool(a and a.get("status") == "ready")
         if a and a.get("duration_sec"):
             enriched["audio_duration_sec"] = a["duration_sec"]
         out.append(enriched)
@@ -387,7 +391,10 @@ async def get_story(
             enriched["audio_url"] = (
                 f"/api/story/{city['id']}/chapter/{idx}/audio" if idx is not None else None
             )
-            enriched["audio_ready"] = bool(a and a.get("status") == "ready")
+            if tts.engine_mode():
+                enriched["audio_ready"] = tts.cached(ch.get("text") or "", lang) is not None
+            else:
+                enriched["audio_ready"] = bool(a and a.get("status") == "ready")
             if a and a.get("duration_sec"):
                 enriched["audio_duration_sec"] = a["duration_sec"]
             chapters.append(enriched)
@@ -416,6 +423,7 @@ async def get_story(
 async def get_chapter_audio(
     story_id: str,
     index: int,
+    wait: int = Query(default=1, ge=0, le=1),
     user_id: str = Depends(current_user_id),
 ):
     """Stream a chapter's spoken MP3 (the MikeStoryteller app audio contract).
@@ -446,6 +454,11 @@ async def get_chapter_audio(
         raise HTTPException(status_code=404, detail="Chapter has no text")
 
     lang = tts.normalize_lang(city.get("lang"))
+    if not wait and tts.engine_mode() and tts.cached(text, lang) is None:
+        # ?wait=0 (the phone apps): don't hold the connection for minutes while the engine speaks; start it
+        # in the background and say so. The client asks again (Retry-After) and then gets the MP3.
+        tts.start(text, lang)
+        return JSONResponse({"status": "preparing"}, status_code=202, headers={"Retry-After": "15"})
     try:
         data, cache_hit = await tts.synthesize(text, lang)
     except tts.TTSError as e:
@@ -485,6 +498,7 @@ async def get_chapter_audio(
 async def get_segment_audio(
     story_id: str,
     order: int,
+    wait: int = Query(default=1, ge=0, le=1),
     user_id: str = Depends(current_user_id),
 ):
     """Stream a road-trip SEGMENT's spoken MP3 (the app's road-trip audio contract).
@@ -515,6 +529,11 @@ async def get_segment_audio(
         raise HTTPException(status_code=404, detail="Segment has no text")
 
     lang = tts.normalize_lang(story.get("lang"))
+    if not wait and tts.engine_mode() and tts.cached(text, lang) is None:
+        # ?wait=0 (the phone apps): don't hold the connection for minutes while the engine speaks; start it
+        # in the background and say so. The client asks again (Retry-After) and then gets the MP3.
+        tts.start(text, lang)
+        return JSONResponse({"status": "preparing"}, status_code=202, headers={"Retry-After": "15"})
     try:
         data, cache_hit = await tts.synthesize(text, lang)
     except tts.TTSError as e:
