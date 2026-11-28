@@ -28,7 +28,11 @@ logger = logging.getLogger(__name__)
 OLLAMA_GPU_URL = os.environ.get("OLLAMA_GPU_URL", "")
 
 # Text model for story generation (house rule: qwen3:8b, ~2s / 100 words).
-OLLAMA_TEXT_MODEL = os.environ.get("OLLAMA_TEXT_MODEL", "qwen3:8b")
+# The shared GPU keeps ONE model loaded (MAX_LOADED_MODELS=1) at 12288 context: a request for another model or another
+# num_ctx waits for a reload that never gets a turn and fills the queue -> instant 503 "maximum pending requests
+# exceeded" (2026-11-28: every story fell back to the template). Use the resident model and its context.
+OLLAMA_TEXT_MODEL = os.environ.get("OLLAMA_TEXT_MODEL", "huihui_ai/qwen3-abliterated:8b-v2")
+OLLAMA_NUM_CTX = int(os.environ.get("OLLAMA_NUM_CTX", "12288"))
 
 # Bearer token for gpu.osmike.com (OLLAMA_GPU_URL=https://gpu.osmike.com). Server-side only.
 OLLAMA_GPU_TOKEN = os.environ.get("OLLAMA_GPU_TOKEN", "")
@@ -81,7 +85,7 @@ async def ollama_chat(
         "stream": False,
         "think": False,
         "options": {
-            "num_ctx": 8192,
+            "num_ctx": OLLAMA_NUM_CTX,
             "num_predict": num_predict,
             "temperature": temperature,
         },
