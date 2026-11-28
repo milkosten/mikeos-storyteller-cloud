@@ -9,6 +9,7 @@ the apps never hold them; they get audio through this cloud's own authenticated 
    TTS_ENGINE_KEY  = the engine key (same OMNIVOICE_API_KEY mikevoice-web uses)
    TTS_VOICE       = the narrator voice (OmniVoice `instruct`), default "male, middle-aged, low pitch"
    TTS_CACHE_DIR   = where finished MP3s are kept (RAID6 volume), so a part is synthesized once, ever.
+   TTS_EN_URL + TTS_EN_VOICE = English goes to KittenTTS first (fast English voice on the 242 engine), then OmniVoice.
    The engine can take ~10 s per sentence on CPU, so the proxy offers `?wait=0` (202 while it is being made).
 2. Legacy mode: tts.osmike.com `/api/tts` (TTS_URL + TTS_TOKEN), which caches on its own box.
 
@@ -36,6 +37,9 @@ ENGINE_FALLBACK_URL = os.environ.get("TTS_ENGINE_FALLBACK_URL", "").rstrip("/")
 ENGINE_KEY = os.environ.get("TTS_ENGINE_KEY", "").strip()
 VOICE = os.environ.get("TTS_VOICE", "male, middle-aged, low pitch").strip()
 CACHE_DIR = os.environ.get("TTS_CACHE_DIR", "").rstrip("/")
+# English first on KittenTTS (the 242 engine; ~real time on CPU, OmniVoice on CPU is ~6x slower than real time).
+EN_URL = os.environ.get("TTS_EN_URL", "").rstrip("/")
+EN_VOICE = os.environ.get("TTS_EN_VOICE", "expr-voice-2-m").strip()
 ENGINE_CHUNK = 1400          # osmike-tts takes at most 3000 characters per call; parts are split on sentences
 ENGINE_TIMEOUT = 600.0
 
@@ -50,7 +54,7 @@ MAX_TTS_CHARS = 20000
 MIN_MP3_BYTES = 1024
 
 # Approx MP3 bitrate -> duration estimate from size (mikeos-tts 96 kbps CBR, the OmniVoice engines 64 kbps).
-_MP3_BITS_PER_SEC = 64000 if ENGINE_URL else 96000
+_MP3_BITS_PER_SEC = (128000 if os.environ.get("TTS_EN_URL") else 64000) if ENGINE_URL else 96000
 
 _engine_lock: Optional[asyncio.Lock] = None
 _inflight: Dict[str, "asyncio.Task"] = {}
@@ -139,8 +143,12 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
+def _voice_spec(lang: str) -> str:
+    return ("kitten:" + EN_VOICE) if (EN_URL and normalize_lang(lang) == "en") else ("omni:" + VOICE)
+
+
 def cache_key(text: str, lang: str) -> str:
-    return hashlib.sha256(("v1|%s|%s|%s" % (normalize_lang(lang), VOICE, _clean(text))).encode()).hexdigest()
+    return hashlib.sha256(("v2|%s|%s|%s" % (normalize_lang(lang), _voice_spec(lang), _clean(text))).encode()).hexdigest()
 
 
 def _cache_path(key: str) -> Optional[str]:
@@ -207,10 +215,10 @@ def strip_id3(data: bytes) -> bytes:
     return data
 
 
-async def _engine_call(client: httpx.AsyncClient, url: str, piece: str, lang: str) -> bytes:
-    r = await client.post(url + "/v1/audio/speech", json={
-        "model": "omnivoice", "input": piece, "language": normalize_lang(lang), "instruct": VOICE,
-        "response_format": "mp3"}, headers={"Authorization": "Bearer " + ENGINE_KEY})
+async def _engine_call(client: httpx.AsyncClient, url: str, piece: str, lang: str, kitten: bool = False) -> bytes:
+    payload = {"model": "kittentts", "input": piece, "voice": EN_VOICE, "response_format": "mp3"} if kitten else {
+        "model": "omnivoice", "input": piece, "language": normalize_lang(lang), "instruct": VOICE, "response_format": "mp3"}
+    r = await client.post(url + "/v1/audio/speech", json=payload, headers={"Authorization": "Bearer " + ENGINE_KEY})
     if r.status_code != 200:
         raise TTSError("engine HTTP %d" % r.status_code)
     if not r.content or len(r.content) < MIN_MP3_BYTES:
@@ -227,12 +235,15 @@ async def _engine_make(text: str, lang: str) -> bytes:
         async with httpx.AsyncClient(timeout=ENGINE_TIMEOUT) as c:
             for i, piece in enumerate(chunks(text)):
                 data = None
-                for url in [u for u in (ENGINE_URL, ENGINE_FALLBACK_URL) if u]:
+                ways = [(u, False) for u in (ENGINE_URL, ENGINE_FALLBACK_URL) if u]
+                if EN_URL and normalize_lang(lang) == "en":
+                    ways.insert(0, (EN_URL, True))
+                for url, kitten in ways:
                     try:
-                        data = await _engine_call(c, url, piece, lang)
+                        data = await _engine_call(c, url, piece, lang, kitten)
                         break
                     except (httpx.HTTPError, TTSError) as e:
-                        logger.warning("tts engine %s failed: %s", "fast" if url == ENGINE_URL else "fallback", e)
+                        logger.warning("tts engine %s failed: %s", "kitten" if kitten else url, e)
                 if data is None:
                     raise TTSError("no voice engine answered")
                 parts.append(data if i == 0 else strip_id3(data))

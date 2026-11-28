@@ -26,7 +26,7 @@ class EngineTest(unittest.TestCase):
         self.tts = load(self.tmp)
         self.calls = []
 
-        async def fake(client, url, piece, lang):
+        async def fake(client, url, piece, lang, kitten=False):
             self.calls.append((url, piece))
             if url == "http://fast" and "FAIL" in piece:
                 raise self.tts.TTSError("down")
@@ -65,6 +65,13 @@ class EngineTest(unittest.TestCase):
     def test_fallback_engine(self):
         asyncio.run(self.tts.synthesize("FAIL on the fast one.", "en"))
         self.assertEqual([u for u, _ in self.calls], ["http://fast", "http://slow"])
+
+    def test_english_on_kitten_first(self):
+        self.tts.EN_URL = "http://kitten"
+        asyncio.run(self.tts.synthesize("An English part.", "en"))
+        asyncio.run(self.tts.synthesize("En svensk del.", "sv"))
+        self.assertEqual([u for u, _ in self.calls], ["http://kitten", "http://fast"])
+        self.tts.EN_URL = ""
 
     def test_background_start(self):
         async def go():
