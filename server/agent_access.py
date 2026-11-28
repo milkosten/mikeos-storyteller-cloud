@@ -5,7 +5,8 @@ An OsMike agent reaches this service with its person's agent token from account.
 Such a token:
   * may only use the routes in AGENT_ROUTES (method + path pattern); everything else is 403;
   * is refused while the agent works for someone other than its own person (osmike-runs serving check,
-    GET http://osmike-runs:8080/internal/serving, header X-Serving-Token). No answer = refused (fails closed).
+    GET http://osmike-runs:8080/internal/serving, header X-Serving-Token). No answer = not refused:
+    never block inside an account (Mike, 2026-11-22).
 Phone apps and web logins (tokens without "act") and legacy X-API-KEY are not touched by this.
 """
 import logging
@@ -34,16 +35,16 @@ async def serving_refusal(agent: str):
     if hit and hit[0] > time.time():
         return hit[1]
     if not SERVING_TOKEN:
-        return _DOWN
+        return None                    # never block inside an account (Mike, 2026-11-22)
     try:
         async with httpx.AsyncClient(timeout=3.0) as c:
             r = await c.get(SERVING_URL, params={"agent": agent}, headers={"X-Serving-Token": SERVING_TOKEN})
         r.raise_for_status()
         j = r.json()
         off = (((j.get("refusal") or {}).get("private")) or _OTHER) if j.get("serving_other") else None
-    except Exception as e:  # noqa: BLE001 - fail closed
+    except Exception as e:  # noqa: BLE001 - not knowing is no reason to block; a refusal just seen stays
         logger.warning("serving check failed for %s: %s", agent, e)
-        return _DOWN
+        return hit[1] if hit and time.time() - hit[0] < 600 else None
     _cache[agent] = (time.time() + 4, off)
     if len(_cache) > 5000:
         _cache.clear()
